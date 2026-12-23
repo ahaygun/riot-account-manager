@@ -82,13 +82,14 @@ pub struct NetSettings {
     pub lol_ranks: bool,
     /// Profile icons from Riot's picture server.
     pub icons: bool,
-    /// Minutes between automatic rank refreshes of one account.
+    /// Minutes between automatic rank refreshes of one account. An account
+    /// nothing happens on is looked at less often still (see `online.rs`).
     pub refresh_minutes: u32,
 }
 
 impl Default for NetSettings {
     fn default() -> Self {
-        NetSettings { decided: false, online: false, lol_ranks: true, icons: true, refresh_minutes: 30 }
+        NetSettings { decided: false, online: false, lol_ranks: true, icons: true, refresh_minutes: 12 * 60 }
     }
 }
 

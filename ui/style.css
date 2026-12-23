@@ -659,6 +659,17 @@ legend { padding: 0 8px; color: #b8a882; font: 700 10.5px/1.3 var(--display); le
 .pill.good { border-color: rgba(10, 200, 185, .45); color: var(--mint); }
 .pill.new { border-color: var(--brass); background: var(--brass); color: #1a1206; }
 
+/* ---- records of game settings ---- */
+.card .records { gap: 0; }
+.card .records li { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 0; border-top: 1px solid var(--hair); }
+.card .records li:first-child { border-top: 0; padding-top: 2px; }
+.card .records li::before { content: none; }
+.records .who { display: grid; gap: 2px; min-width: 0; }
+.records .who b { display: flex; align-items: center; gap: 8px; color: var(--paper); font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.records li > input { flex: 1; }
+.records .row { flex: none; }
+.form .row input:not([type]), #game-save-form input { min-width: 0; }
+
 /* ---- the diagnostic log ---- */
 #view-log .form { max-width: none; }
 .log { margin: 0; padding: 10px 0; list-style: none; border: 1px solid var(--rail); background: rgba(1, 10, 19, .8); font: 12px/1.7 ui-monospace, Consolas, monospace; user-select: text; }

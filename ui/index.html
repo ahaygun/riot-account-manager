@@ -20,6 +20,10 @@
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="5.5" r="2.5"/><path d="M3 13.5c.6-2.6 2.6-4 5-4s4.4 1.4 5 4"/></svg>
         <span>Hesaplar</span><span id="nav-count" class="count"></span>
       </button>
+      <button type="button" class="nav" data-view="game" id="nav-game">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2.5 4.5h6M12 4.5h1.5M2.5 11.5h1.5M7.5 11.5h6"/><circle cx="10.2" cy="4.5" r="1.7"/><circle cx="5.8" cy="11.5" r="1.7"/></svg>
+        <span>Oyun ayarları</span>
+      </button>
       <button type="button" class="nav" data-view="data" id="set-data">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v8M5 7l3 3 3-3M3 13h10"/></svg>
         <span>Taşı ve yedekle</span>
@@ -295,6 +299,44 @@
     </main>
   </section>
 
+<!-- Copies of League's in-game settings, saved and put back by hand -->
+<section id="view-game" class="view" hidden>
+    <header class="titlebar">
+      <h1>Oyun ayarları</h1>
+    </header>
+    <main class="form cols">
+      <p id="game-message" class="hint" role="status"></p>
+
+      <div class="card">
+        <div class="row-between">
+          <h2>Şu anki ayarları kaydet</h2>
+          <span id="game-pill" class="pill"></span>
+        </div>
+        <p id="game-state" class="hint"></p>
+        <form id="game-save-form" class="row">
+          <input id="game-name" type="text" maxlength="40" placeholder="Kayda bir ad ver" aria-label="Kaydın adı" autocomplete="off" spellcheck="false">
+          <button id="game-save" type="submit" class="primary">Kaydet</button>
+        </form>
+      </div>
+
+      <div class="card">
+        <h2>Nasıl çalışır</h2>
+        <ul>
+          <li>Hesap değiştirmek ayarlara dokunmaz; her hesap kendi ayarıyla açılır. Bir kayıt yalnızca <b>Bu ayara geç</b> dediğinde uygulanır.</li>
+          <li>Geçmeden önce hesabın o anki ayarı otomatik yedeklenir. Kayıtların üstüne yazılmaz.</li>
+          <li>Kısayol tuşları, arayüz, kamera, ses ve sohbet ayarları kaydedilir. Çözünürlük, grafik ve mikrofon bu bilgisayara aittir, onlara dokunulmaz.</li>
+          <li>Yalnızca League ve TFT içindir; <span lang="en">VALORANT</span> ayarları kopyalanmaz.</li>
+        </ul>
+      </div>
+
+      <div class="card wide">
+        <h2>Kayıtlar</h2>
+        <p id="game-empty" class="hint">Henüz kayıt yok.</p>
+        <ul id="game-records" class="records" aria-label="Ayar kayıtları"></ul>
+      </div>
+    </main>
+  </section>
+
 <section id="view-data" class="view" hidden>
     <header class="titlebar">
       <h1>Taşı ve yedekle</h1>
@@ -416,7 +458,7 @@
       </div>
 
       <button id="sec-wipe" type="button" class="danger">Tüm verileri sil</button>
-      <p class="hint">Hesap listesini, kayıtlı oturumları, şifreleri ve kilidi siler. Riot Client'a ve Riot hesaplarına dokunmaz.</p>
+      <p class="hint">Hesap listesini, kayıtlı oturumları, şifreleri, oyun ayarı kayıtlarını ve kilidi siler. Riot Client'a ve Riot hesaplarına dokunmaz.</p>
       <p id="sec-message" class="hint" role="status"></p>
     </main>
   </section>
@@ -440,13 +482,15 @@
         <label class="check"><input id="net-icons" type="checkbox"> Profil simgelerini Riot'un resim sunucusundan al</label>
         <label>Her hesabın rankına şu sıklıkta bak
           <select id="net-every">
-            <option value="15">15 dakikada bir</option>
-            <option value="30">30 dakikada bir</option>
-            <option value="60">Saatte bir</option>
             <option value="180">3 saatte bir</option>
+            <option value="360">6 saatte bir</option>
             <option value="720">12 saatte bir</option>
+            <option value="1440">Günde bir</option>
+            <option value="4320">3 günde bir</option>
+            <option value="10080">Haftada bir</option>
           </select>
         </label>
+        <p class="hint">Rankı değişmeyen hesaplara giderek daha seyrek bakılır: aralık en çok dört katına, en fazla bir haftaya çıkar. O hesapla giriş yapınca seçtiğin aralığa döner.</p>
       </div>
 
       <div class="card">

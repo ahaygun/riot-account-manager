@@ -62,7 +62,7 @@ Büyüklük: K (bir oturum), O (birkaç oturum), B (denemeli, birden fazla sür�
 | A8 | Banlı hesapta oyunu başlatmadan önce "yine de gir" onayı | League Accounts | Kısmen (yalnızca gösteriyoruz) | **Al** | K |
 | A9 | Oyun açıldıktan sonra League'in doğru hesapta olduğunu doğrulamak | League Accounts | Kısmen (Riot Client'ta bakıyoruz) | **Al** | K |
 | A10 | Dosya değişimini günlükleyip çökme sonrası geri almak | Game Account Switcher | Kısmen (yazımlar güvenli, değişim günlüksüz) | **Al.** Elektrik kesintisinde yarım kalmış değişimi sonraki açılışta toparlar | O |
-| A11 | Tuş, kamera ve görüntü ayarlarını hesaplar arası taşımak | League Account Switcher, Hextech Manager, iMA Switcher, accshift | Yok | **Al.** Dört uygulamada var, en çok istenen yardımcı; yalnızca yerel dosyalar | O |
+| A11 | Tuş, kamera ve görüntü ayarlarını hesaplar arası taşımak | League Account Switcher, Hextech Manager, iMA Switcher, accshift | **Yapıldı (0.6.6)** (tuş, kamera, arayüz, ses, sohbet) | İsimli kayıtlar olarak; yalnızca elle seçilince uygulanır. Yerel dosya kopyalamak işe yaramaz (girişte sunucudan gelen ayar üstüne yazar), bu yüzden League istemcisinin kendi arayüzünden. Görüntü ayarları bilgisayara ait olduğu için bilerek dışarıda | O |
 | A12 | Her yerden açılan hızlı geçiş paleti: küçük pencere, yaz ve Enter | Hextech Manager, accshift | Kısmen (pencere kısayolu var) | **Al.** Geniş pencere açılmadan geçiş | O |
 | A13 | Bütün oturumları tek seferde sınamak | Game Account Switcher, League Account Switcher | Yok (yalnızca gün sayıyoruz) | **Karar.** Kayıtlı oturumla Riot'un sunucularına bağlanmayı gerektirir | O |
 | A14 | Çevrimdışı görünmek | Game Account Switcher (Deceive ile), League Account Switcher, Hextech Manager | Yok | **Karar.** Deceive kuruluysa onun üzerinden başlatmak mümkün; Riot sohbeti değişince bozulabiliyor | O |
@@ -179,11 +179,12 @@ Sıra, neyin neye bağlı olduğuna göre kuruldu. 0.6.0 tek büyük yama olarak
 | **0.6.3** | Şifreyle girişte bekleme | Giriş sayfası görünür görünmez doldurulur: sabit beklemeler (8 sn oturum süresi, 3 sn sayfa süresi, 2 sn pencere durulması) yerine sayfanın kendisine bakılır. Sayfa görülemezse eski beklemeler aynen geçerli | Pencere açıldıktan sonra 4-5 saniye boş bekleniyordu |
 | **0.6.4** | Geçişte boş beklemeler | Şifreyle girişten sonra oyun 15 sn yerine 3 sn içinde istenir; League istemcisi Riot Client'tan önce kapatılır; kapanıştan sonra geri gelen istemci parçası yeni istemci başlamadan durdurulur; yavaş kapanış ve yavaş açılış kayda süreleriyle yazılır | 19 Kasım tanı kaydı: girişten sonra 21 sn boş bekleme, bir kapanış 20 sn, bir açılış 42 sn ("Unknown Player") |
 | **0.6.5** | Yazı tipi | Bütün arayüz Montserrat ile yazılır (SIL Açık Yazı Tipi Lisansı). Dosya pakettedir (`ui/fonts`, lisansı ve özetiyle); hiçbir yerden indirilmez | Kullanıcı tercihi |
+| **0.6.6** | Bekleme, uyarı ve oyun ayarları | Arka planda kalan Riot Client 20 sn beklenmeden kapatılır; giriş düğmesi sayfaya düğme eklense de bulunur; elle giriş gerektiğinde Windows bildirimi; hesap listesi yalnızca değişen yerde yenilenir; oyun iki kez başlatılmaz; rank daha seyrek sorulur; A11 isimli oyun ayarı kayıtları | Kullanıcı isteği. Ayar kayıtları gerçek League istemcisinde henüz denenmedi |
 | 0.6.x | Düzeltmeler | OP.GG biçimi canlıda farklı çıkarsa uyarlama; tanı paketinden görülen farklar | Varsayımlar gerçek istemcide ve canlı sayfada ilk kez sınanıyor |
 | 0.7.0 | VALORANT ve künye | B13 VALORANT rankı, B2'nin kalanı, B3 TFT, B4, B7 | VALORANT için gerçek istemcinin ne döndürdüğünü tanı paketinden görmek gerek |
 | 0.7.1 | Düzen | C3 gruplar, C7 çöp, B6 duo filtresi, C6 yayıncı modu, A15, C2, C4 | Çok hesabı olanlar için |
 | 0.8.0 | Geçiş | A4 bölge, A7, A8, A9, A6 güncelleme durağı, A10 günlüklü değişim, A2 uygulama içi kod, F2, C10 | Girişe dokunan her şey bir arada |
-| 0.8.1 | Yardımcılar | A11 ayar taşıma, A12 hızlı geçiş paleti, H1, H2 | |
+| 0.8.1 | Yardımcılar | A12 hızlı geçiş paleti, H1, H2 | |
 | 0.9.0 | Kasa ve filo | E1 Windows Hello, E2, E3, E4, E6, F4, D1 ile D5, B5, B10, B11 | Windows'a özel işler senin makinende deneme ister |
 | 1.0.0 | Sağlamlık | F6, F7, F8, C5 İngilizce | Başkalarına açmadan önce |
 

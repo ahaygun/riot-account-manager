@@ -1,7 +1,7 @@
 // No console window in release builds on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use quickswitch_core::{Env, Error, Game, Gate, HttpTransport, LocalApi, LoginOutcome, NetSettings, Purpose, Refreshed, Switcher, SysProcs, View, WindowTyper};
+use quickswitch_core::{Applied, Env, Error, Game, GameSettings, Gate, HttpTransport, LocalApi, LoginOutcome, NetSettings, Purpose, Refreshed, Switcher, SysProcs, View, WindowTyper};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -13,6 +13,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, WindowEvent, Wry};
 use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri_plugin_notification::NotificationExt as _;
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 const TRAY_ID: &str = "main";
@@ -162,6 +163,27 @@ fn notice(app: &AppHandle, text: impl Into<String>, error: bool) {
     let _ = app.emit("notice", Notice { text: text.into(), error, kind: None, account: None });
 }
 
+/// Something went wrong with a switch after the window was put away. It is
+/// said in the window, where it stays until read, and, with the window
+/// hidden, by Windows too. The window is not brought up for it: the sign-in
+/// it asks for is done in Riot Client, which it would cover.
+fn notice_outside(app: &AppHandle, account: &str, title: &str, text: &str) {
+    notice(app, text, true);
+    let shown = app.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false));
+    if shown {
+        return;
+    }
+    let shared = app.state::<Shared>();
+    let title = match shared.sw.account_name(account) {
+        Some(name) => format!("{name}: {title}"),
+        None => title.to_string(),
+    };
+    if app.notification().builder().title(title).body(text).show().is_err() {
+        shared.sw.log("switch: Windows did not take the notification; showing the window instead");
+        show_window(app);
+    }
+}
+
 // ---- switching ---------------------------------------------------------------
 
 /// The one place a switch happens, whoever asked for it.
@@ -229,12 +251,12 @@ fn watch_login(app: AppHandle, id: String, game: Option<Game>, generation: u64) 
         match outcome {
             Ok(LoginOutcome::NeedsLogin(why)) => {
                 changed(&app);
-                notice(&app, why, true);
+                notice_outside(&app, &id, "elle giriş gerekli", &why);
                 let _ = shared.sw.await_manual_login(&id, &cancelled);
                 changed(&app);
             }
             Ok(_) => changed(&app),
-            Err(e) => notice(&app, e.to_string(), true),
+            Err(e) => notice_outside(&app, &id, "giriş tamamlanmadı", &e.to_string()),
         }
     });
 }
@@ -328,6 +350,45 @@ fn cancel_switch(app: AppHandle) {
     shared.sw.log("switch: following the sign-in was cancelled by the user");
     step_over(&app, "cancelled", "");
     changed(&app);
+}
+
+/// The saved copies of League's in-game settings, and whether the League
+/// client can take or give one right now.
+#[tauri::command(async)]
+fn game_settings(app: AppHandle) -> CmdResult<GameSettings> {
+    Ok(app.state::<Shared>().sw.game_settings()?)
+}
+
+/// Something to do with the settings of whoever is signed in: not while a
+/// switch is changing who that is. It does not end a sign-in that is being
+/// followed, which `exclusive` would.
+fn with_league<T>(app: &AppHandle, f: impl FnOnce(&Switcher) -> quickswitch_core::switcher::Result<T>) -> CmdResult<T> {
+    touch(app);
+    let shared = app.state::<Shared>();
+    let _ops = lock(&shared.ops);
+    Ok(f(&shared.sw)?)
+}
+
+#[tauri::command(async)]
+fn save_game_settings(app: AppHandle, name: String) -> CmdResult<()> {
+    with_league(&app, |sw| sw.save_game_settings(&name))
+}
+
+#[tauri::command(async)]
+fn apply_game_settings(app: AppHandle, id: String) -> CmdResult<Applied> {
+    with_league(&app, |sw| sw.apply_game_settings(&id))
+}
+
+#[tauri::command(async)]
+fn rename_game_settings(app: AppHandle, id: String, name: String) -> CmdResult<()> {
+    touch(&app);
+    Ok(app.state::<Shared>().sw.rename_game_settings(&id, &name)?)
+}
+
+#[tauri::command(async)]
+fn remove_game_settings(app: AppHandle, id: String) -> CmdResult<()> {
+    touch(&app);
+    Ok(app.state::<Shared>().sw.remove_game_settings(&id)?)
 }
 
 /// Runs one operation that may close the client or move session files.
@@ -994,6 +1055,7 @@ fn main() {
             Some(target) => switch_in_background(app, target),
             None => show_window(app),
         }))
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -1042,6 +1104,11 @@ fn main() {
             export_plain,
             copy_password,
             cancel_switch,
+            game_settings,
+            save_game_settings,
+            apply_game_settings,
+            rename_game_settings,
+            remove_game_settings,
             remove_account,
             rename_account,
             reorder_accounts,

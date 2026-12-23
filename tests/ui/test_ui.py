@@ -49,7 +49,23 @@ window.__listeners = {};
 window.__emit = (name, payload) => (window.__listeners[name] || []).forEach((f) => f({ payload }));
 const state = %s;
 for (const a of state.accounts) if (a.ban && a.ban.until === "__IN_3_DAYS__") a.ban.until = Date.now() + 3 * 86400000 - 60000;
+window.__state = state;
+window.__game = { league: "ready", account: "Ana Hesap", records: [
+  { id: "r1", name: "Turnuva", account: "Smurf", at: 1797000000, automatic: false, in_use: false },
+  { id: "r2", name: "Ana ayar", account: "Ana Hesap", at: 1797100000, automatic: false, in_use: true },
+] };
+const taken = (name, id) => { if (window.__game.records.some((r) => r.id !== id && r.name.toLowerCase() === name.toLowerCase())) throw { kind: "settings_name_taken", message: `"${name}" adında bir ayar kaydı zaten var; üstüne yazılmadı. Başka bir ad ver.` }; };
 const answers = {
+  game_settings: () => structuredClone(window.__game),
+  save_game_settings: (a) => { taken(a.name); window.__game.records.push({ id: "r9", name: a.name, account: "Ana Hesap", at: 1797200000, automatic: false, in_use: true }); return null; },
+  apply_game_settings: (a) => {
+    const g = window.__game;
+    for (const r of g.records) r.in_use = r.id === a.id;
+    g.records.push({ id: "b1", name: "Ana Hesap (otomatik yedek)", account: "Ana Hesap", at: 1797300000, automatic: true, in_use: false });
+    return { name: g.records.find((r) => r.id === a.id).name, account: "Ana Hesap", changed: 14, not_taken: 2, saved: true, backup: "Ana Hesap (otomatik yedek)" };
+  },
+  rename_game_settings: (a) => { taken(a.name, a.id); Object.assign(window.__game.records.find((r) => r.id === a.id), { name: a.name, automatic: false }); return null; },
+  remove_game_settings: (a) => { window.__game.records = window.__game.records.filter((r) => r.id !== a.id); return null; },
   get_state: () => state,
   bulk_add: (a) => ({ added: a.lines.split("\\n").filter((l) => l.includes("--")).length, already_here: 1, incomplete: 0 }),
   import_backup: (a) => { if (a.password !== "yedek parolası") throw { kind: "backup_not_opened", message: "Yedek açılamadı: parola yanlış ya da dosya bozulmuş." }; return { added: 2, already_here: 1, incomplete: 0 }; },
@@ -172,6 +188,38 @@ async def main():
         tiers = await page.evaluate("Promise.all([...TIERS, 'unranked'].map(t => new Promise(done => { const i = emblem(t).querySelector('img'); i.onload = () => done([t, i.naturalWidth >= 500]); i.onerror = () => done([t, false]); })))")
         check("there is an emblem for every tier and for none, and each one loads", len(tiers) == 11 and all(ok for _, ok in tiers) and sorted(t + ".png" for t, _ in tiers) == sorted(f["file"] for f in listed), str(tiers))
         check("the open account is said to be open", "Açık" in await text("#accounts .account.active"))
+
+        # ---- the state is asked for again and again; the page must not notice
+        again = "window.__emit('state-changed', null)"
+        await page.evaluate("document.querySelectorAll('#accounts .account').forEach(e => { e.__same = true; })")
+        await page.focus('#accounts .account[data-id="smurf"] .more')
+        await page.evaluate(again)
+        await page.wait_for_timeout(150)
+        check("a refresh that brings nothing new leaves every row in place", await page.eval_on_selector_all("#accounts .account", "els => els.every(e => e.__same)"))
+        focused = "document.activeElement.closest('.account')?.dataset.id + ' ' + document.activeElement.className"
+        check("and the keyboard where it was", await page.evaluate(focused) == "smurf more", await page.evaluate(focused))
+        await page.evaluate("window.__state.accounts[1].level = 35; " + again)
+        await page.wait_for_timeout(150)
+        check("an account that changed is drawn again, and only that one", "Seviye 35" in await text('#accounts .account[data-id="smurf"]') and await page.eval_on_selector_all("#accounts .account", "els => els.map(e => !!e.__same)") == [True, False, True, True])
+        check("with the keyboard still on the same button", await page.evaluate(focused) == "smurf more", await page.evaluate(focused))
+        for order in ["manual", "name"]:
+            await page.select_option("#sort", order)
+            before = len(await calls("switch_account"))
+            box = await page.locator('#accounts .account[data-id="smurf"] .go').bounding_box()
+            await page.mouse.move(box["x"] + 60, box["y"] + 20)
+            await page.mouse.down()
+            await page.evaluate("window.__state.accounts[1].level += 1; " + again)
+            await page.wait_for_timeout(200)
+            await page.mouse.up()
+            await page.wait_for_timeout(200)
+            check(f"a press is not lost to a refresh under it ({order})", len(await calls("switch_account")) == before + 1, str(await calls("switch_account")))
+            level = await page.evaluate("window.__state.accounts[1].level")
+            check(f"and what came meanwhile is drawn after it ({order})", f"Seviye {level}" in await text('#accounts .account[data-id="smurf"]'))
+        await page.select_option("#sort", "manual")
+        await page.evaluate("window.__state.accounts[1].level = 34; " + again)
+        await page.wait_for_timeout(150)
+        # The checks below count switches from none.
+        await page.evaluate("window.__calls = window.__calls.filter(c => c[0] !== 'switch_account')")
         check("an account in both games offers both", await page.eval_on_selector_all("#accounts .account:nth-child(2) .acts .alt", "els => els.map(e => e.textContent)") == ["League", "VALORANT"])
         widths = await page.eval_on_selector_all("#accounts .account .name > span:first-child", "els => els.map(e => e.scrollWidth <= e.clientWidth + 1)")
         check("no name is cut short by its tags", all(widths), str(widths))
@@ -400,9 +448,11 @@ async def main():
         check("with the internet off there is nothing to refresh", await page.is_hidden("#ranks-refresh"))
         await page.click("#nav-net")
         await page.check("#net-online")
-        await page.select_option("#net-every", "60")
+        every = await page.eval_on_selector_all("#net-every option", "els => els.map(e => Number(e.value)).filter(n => n !== 30)")
+        check("ranks can be looked up from every few hours to once a week", every == [180, 360, 720, 1440, 4320, 10080], str(every))
+        await page.select_option("#net-every", "1440")
         await page.wait_for_timeout(250)
-        check("how often is kept", (await calls("set_net"))[-1]["settings"] == {"decided": True, "online": True, "lol_ranks": True, "icons": True, "refresh_minutes": 60}, str((await calls("set_net"))[-1]))
+        check("how often is kept", (await calls("set_net"))[-1]["settings"] == {"decided": True, "online": True, "lol_ranks": True, "icons": True, "refresh_minutes": 1440}, str((await calls("set_net"))[-1]))
         await page.uncheck("#net-ranks")
         await page.uncheck("#net-icons")
         await page.wait_for_timeout(250)
@@ -428,6 +478,60 @@ async def main():
         await shot("wizard")
         await page.click("#set-data")
         check("leaving the wizard by the rail closes it", await page.is_hidden("#view-wizard"))
+
+        # ---- records of game settings
+        record = lambda n: f"#game-records li:nth-child({n})"
+        await page.click("#nav-game")
+        await page.wait_for_timeout(200)
+        check("game settings open from the rail", not await page.is_hidden("#view-game") and await page.get_attribute("#nav-game", "aria-current") == "page")
+        check("records say what they are and where they came from", "Turnuva" in await text(record(1)) and "Smurf hesabından" in await text(record(1)), await text(record(1)))
+        check("the one in use is marked and has nowhere to go", "kullanılıyor" in (await written(record(2))) and await page.is_disabled(record(2) + " .primary"))
+        check("opening the page changes nothing", not await calls("apply_game_settings") and not await calls("save_game_settings"))
+        await shot("game")
+        await page.click("#game-save")
+        check("a record needs a name", "ad ver" in await text("#game-message") and not await calls("save_game_settings"))
+        await page.fill("#game-name", "turnuva")
+        await page.click("#game-save")
+        await page.wait_for_timeout(150)
+        check("a name in use is refused, and stays to be changed", "üstüne yazılmadı" in await text("#game-message") and await page.input_value("#game-name") == "turnuva" and await page.locator("#game-records li").count() == 2)
+        await page.fill("#game-name", "Yeni ayar")
+        await page.press("#game-name", "Enter")
+        await page.wait_for_timeout(150)
+        check("a new one is saved", (await calls("save_game_settings"))[-1] == {"name": "Yeni ayar"} and await page.locator("#game-records li").count() == 3 and await page.input_value("#game-name") == "")
+        await page.click(record(1) + " .primary")
+        await page.wait_for_timeout(150)
+        said = await text("#game-message")
+        check("choosing one puts it in place, once", await calls("apply_game_settings") == [{"id": "r1"}])
+        check("and says what happened, what was kept and what was not taken", "12 ayar değişti" in said and "otomatik yedek" in said and "2 ayarı League kabul etmedi" in said, said)
+        check("the copy made beforehand is on the list, marked as such", "otomatik yedek" in await written(record(4) + " .tag"))
+        await shot("game-applied")
+        await page.click(record(4) + " .row button:nth-child(2)")
+        await page.wait_for_timeout(150)
+        await page.fill(record(4) + " input", "Eski halim")
+        await page.wait_for_timeout(2300)
+        check("a name being written survives the refreshes", await page.input_value(record(4) + " input") == "Eski halim")
+        await page.press(record(4) + " input", "Enter")
+        await page.wait_for_timeout(200)
+        check("a record can be renamed", "Eski halim" in await text(record(4)) and (await calls("rename_game_settings"))[-1] == {"id": "b1", "name": "Eski halim"})
+        await page.click(record(4) + " .danger")
+        await page.wait_for_timeout(150)
+        check("deleting asks first", not await calls("remove_game_settings") and "Emin misin" in await text(record(4)))
+        await page.click(record(4) + " .danger")
+        await page.wait_for_timeout(150)
+        check("and then deletes that one", await calls("remove_game_settings") == [{"id": "b1"}] and await page.locator("#game-records li").count() == 3)
+        check("nothing overflows sideways on the settings page", await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
+        for league, word in [("busy", "Maç bitince"), ("closed", "League istemcisinin açılmasını")]:
+            await page.evaluate("l => { window.__game.league = l; window.__game.account = null; }", league)
+            await page.click("#nav-game")
+            await page.wait_for_timeout(150)
+            check(f"with League {league}, records are listed but nothing can be pressed", await page.is_disabled("#game-save") and await page.is_disabled(record(2) + " .primary") and word in await text("#game-state"), await text("#game-state"))
+        await page.evaluate("window.__game.league = 'ready'")
+        await page.set_viewport_size({"width": 860, "height": 560})
+        await page.click("#nav-game")
+        await page.wait_for_timeout(150)
+        check("the settings page fits the smallest window", await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth && [...document.querySelectorAll('#game-records button')].every(b => b.getBoundingClientRect().right <= window.innerWidth)"))
+        await shot("game-smallest")
+        await page.set_viewport_size({"width": 1080, "height": 700})
 
         # ---- the smallest window the app allows
         await page.click('#rail .nav[data-view="list"]')

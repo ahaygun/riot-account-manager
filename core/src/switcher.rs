@@ -1,11 +1,13 @@
 //! The switching logic itself.
 
 mod diagnose;
+mod game_settings;
+pub use game_settings::{Applied, GameSettings, SettingsRecord};
 mod online;
 pub use online::Refreshed;
 mod portable;
 
-use crate::api::{AuthProblem, ClientApi, Identity, LoginState};
+use crate::api::{AuthProblem, ClientApi, Identity, LoginState, StartAnswer};
 use crate::identity::{self, FileSession};
 use crate::procs::Procs;
 use crate::snapshot::{self, Snapshot};
@@ -63,6 +65,15 @@ pub enum Error {
     BadRiotId,
     /// Not a region the app knows.
     BadRegion,
+    /// The League client is not up, or has not loaded the settings yet.
+    LeagueNotOpen,
+    /// In a queue, champion select or a match: the settings are the game's.
+    LeagueBusy,
+    SettingsNameTaken(String),
+    /// No such record of game settings.
+    UnknownSettings,
+    /// The League client did not take the settings.
+    SettingsRefused,
 }
 
 impl From<VaultError> for Error {
@@ -101,6 +112,11 @@ impl Error {
             Error::NothingToExport => "nothing_to_export",
             Error::BadRiotId => "bad_riot_id",
             Error::BadRegion => "bad_region",
+            Error::LeagueNotOpen => "league_not_open",
+            Error::LeagueBusy => "league_busy",
+            Error::SettingsNameTaken(_) => "settings_name_taken",
+            Error::UnknownSettings => "unknown_settings",
+            Error::SettingsRefused => "settings_refused",
         }
     }
 }
@@ -144,6 +160,11 @@ impl fmt::Display for Error {
             Error::NothingToExport => write!(f, "Dışa aktarılacak hesap yok."),
             Error::BadRiotId => write!(f, "Riot ID, ad ve etiketten oluşur: Ad#ETİKET."),
             Error::BadRegion => write!(f, "Bu bölge tanınmıyor."),
+            Error::LeagueNotOpen => write!(f, "League istemcisi açık değil ya da henüz yüklenmedi. Açılmasını bekleyip yeniden dene."),
+            Error::LeagueBusy => write!(f, "Sırada ya da maçtayken oyun ayarlarına dokunulmaz. Maç bitince yeniden dene."),
+            Error::SettingsNameTaken(n) => write!(f, "\"{n}\" adında bir ayar kaydı zaten var; üstüne yazılmadı. Başka bir ad ver."),
+            Error::UnknownSettings => write!(f, "Bu ayar kaydı bulunamadı."),
+            Error::SettingsRefused => write!(f, "League istemcisi ayarları kabul etmedi; hesabın ayarları eski haline getirildi."),
         }
     }
 }
@@ -163,6 +184,11 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub struct Timing {
     /// How long a polite quit may take before processes are killed.
     pub quit_timeout: Duration,
+    /// With "run in the background" on, Riot Client never leaves by itself:
+    /// asked to quit, it restarts without a window, and once there it hears
+    /// further requests and stays. How long the session files must stand
+    /// still in that state before it is stopped.
+    pub background_hold: Duration,
     /// Pause after the last process is gone, for file handles to close.
     pub settle: Duration,
     pub poll: Duration,
@@ -199,6 +225,12 @@ fn is_league_client(name: &str) -> bool {
     name.to_ascii_lowercase().starts_with("leagueclient")
 }
 
+/// The part of Riot Client that stays alive when it runs in the background.
+/// Its window belongs to other processes.
+fn is_background_service(name: &str) -> bool {
+    name.eq_ignore_ascii_case("RiotClientServices.exe")
+}
+
 impl Default for Timing {
     fn default() -> Self {
         Timing {
@@ -206,6 +238,10 @@ impl Default for Timing {
             // its renewed session, and the copy we keep goes stale. Quitting
             // has been seen to take more than eight seconds.
             quit_timeout: Duration::from_secs(20),
+            // Seen on a real client (December 2026): the session file is
+            // written when the tokens are renewed, not on the way to the
+            // background nor by the client that comes up there.
+            background_hold: Duration::from_millis(2500),
             settle: Duration::from_millis(250),
             // Asking the client is a request to 127.0.0.1; a short wait
             // means a sign-in is noticed, and acted on, without delay.
@@ -370,6 +406,8 @@ pub struct Switcher {
     vault: Vault,
     /// Serialises read-modify-write of the account list across threads.
     state_lock: Mutex<()>,
+    /// The same for the records of game settings.
+    settings_lock: Mutex<()>,
     /// What the session files and the account list looked like when
     /// `sync_idle` last finished; while that holds it has nothing to do.
     idle_seen: Mutex<Option<IdleStamp>>,
@@ -417,6 +455,7 @@ impl Switcher {
             online: online::State::default(),
             vault,
             state_lock: Mutex::new(()),
+            settings_lock: Mutex::new(()),
             idle_seen: Mutex::new(None),
             seen_signed_in: Mutex::new(false),
             typing_for: Mutex::new(None),
@@ -674,10 +713,44 @@ impl Switcher {
             let gone = self.procs.kill_and_wait(&league, Duration::from_secs(5).min(self.timing.quit_timeout));
             self.log(&format!("switch: League client stopped first, in {} ms{}", start.elapsed().as_millis(), if gone { "" } else { " (still there)" }));
         }
+        let mut in_background = false;
+        // Whether it was in the background to begin with, and which run of
+        // the client is being asked.
+        let windowless = {
+            let up = self.procs.running(names);
+            !up.is_empty() && up.iter().all(|n| is_background_service(n))
+        };
+        let asked = self.api.instance();
         if self.api.quit() {
             let start = Instant::now();
             let mut asked_again = false;
-            while start.elapsed() < self.timing.quit_timeout && !self.procs.running(names).is_empty() {
+            // Since when the client has been in the background with the
+            // session files standing still: which run of it, and the files.
+            let mut resting: Option<(Instant, (u64, u64))> = None;
+            while start.elapsed() < self.timing.quit_timeout {
+                let left = self.procs.running(names);
+                if left.is_empty() {
+                    break;
+                }
+                // The process alone does not say it: one that is still on its
+                // way out looks the same and may yet write its session. It is
+                // in the background if it was there before it was asked, or
+                // if a new run of it has come up since.
+                let now = self.api.instance().filter(|run| left.iter().all(|n| is_background_service(n)) && (windowless || Some(*run) != asked));
+                let files = snapshot::stamp(&self.env.riot_games_dir, &cfg.session_paths).ok();
+                match (now.zip(files), resting) {
+                    (Some(now), Some((since, seen))) if now == seen => {
+                        if since.elapsed() >= self.timing.background_hold && self.api.login() != LoginState::Unknown {
+                            in_background = true;
+                            self.log(&format!(
+                                "switch: the client is in the background and stays there; session files at rest, stopping it after {} ms",
+                                start.elapsed().as_millis()
+                            ));
+                            break;
+                        }
+                    }
+                    (now, _) => resting = now.map(|now| (Instant::now(), now)),
+                }
                 // Half the time gone and still there: ask once more before
                 // giving up on a proper quit, which is what saves the session.
                 if !asked_again && start.elapsed() >= self.timing.quit_timeout / 2 {
@@ -694,7 +767,7 @@ impl Switcher {
             }
         }
         let left = self.procs.running(names);
-        if !left.is_empty() {
+        if !left.is_empty() && !in_background {
             self.log(&format!("switch: the client did not quit by itself and was stopped ({}); its session may not have been renewed on disk", left.join(", ")));
         }
         if !self.procs.kill_and_wait(names, Duration::from_secs(3).min(self.timing.quit_timeout)) {
@@ -925,7 +998,9 @@ impl Switcher {
         if owner(&state, &live).is_some_and(|a| a.id == account.id) {
             if live.signed_in() {
                 (self.on_step)("game", &account.id);
-                if game != Game::Client && !self.api.start_product(game.product()) {
+                // Only a client that said no is asked the other way. One
+                // that has not answered yet is already starting the game.
+                if game != Game::Client && self.api.start_product(game.product()) == StartAnswer::Refused {
                     self.launch(&exe, &game.launch_args())?;
                 }
                 return Ok(Switched { account, game, watch_login: false });
@@ -1264,11 +1339,15 @@ impl Switcher {
                 }
                 if start.elapsed() >= self.timing.game_start_wait {
                     let asked = Instant::now();
-                    let heard = self.api.start_product(game.product());
+                    let answer = self.api.start_product(game.product());
                     self.log(&format!(
-                        "switch: the game had not started {} ms after the sign-in; asked the client for it ({} in {} ms)",
+                        "switch: the game had not started {} ms after the sign-in; asked the client for it ({} after {} ms)",
                         start.elapsed().as_millis(),
-                        if heard { "accepted" } else { "not accepted" },
+                        match answer {
+                            StartAnswer::Accepted => "accepted",
+                            StartAnswer::Working => "it is on it, no answer yet",
+                            StartAnswer::Refused => "refused",
+                        },
                         asked.elapsed().as_millis()
                     ));
                     break;

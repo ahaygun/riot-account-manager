@@ -41,6 +41,19 @@ pub(super) struct State {
 const QUIET_SECONDS: u64 = 15 * 60;
 /// Accounts looked up in one automatic round, so a long list is spread out.
 const PER_ROUND: usize = 4;
+/// The longest the user can ask an account to be left alone, and the
+/// longest one is left alone when nothing happens on it.
+const MOST_MINUTES: u32 = 7 * 24 * 60;
+
+/// Seconds until an account is looked at again. An account whose page says
+/// the same thing time after time is not being played: each such look
+/// doubles the wait, up to four times what the user chose. Signing in to it
+/// puts it back to the user's own interval.
+fn wait_for(account: &Account, minutes: u32) -> u64 {
+    let used_since = account.last_ok > account.looked_at;
+    let doublings = if used_since { 0 } else { account.quiet_looks.min(2) };
+    u64::from((minutes.max(10) << doublings).min(MOST_MINUTES.max(minutes))) * 60
+}
 
 impl Switcher {
     pub fn net_settings(&self) -> NetSettings {
@@ -52,7 +65,7 @@ impl Switcher {
     /// decided, one way or the other.
     pub fn set_net_settings(&self, mut settings: NetSettings) -> Result<()> {
         settings.decided = true;
-        settings.refresh_minutes = settings.refresh_minutes.clamp(10, 24 * 60);
+        settings.refresh_minutes = settings.refresh_minutes.clamp(10, MOST_MINUTES);
         let mut cfg = self.config()?;
         cfg.net = settings;
         store::save_json(&self.env.data_dir.join("config.json"), &cfg)?;
@@ -82,7 +95,6 @@ impl Switcher {
             result.paused = true;
             return Ok(result);
         }
-        let every = u64::from(settings.refresh_minutes.max(10)) * 60;
         let mut due: Vec<(String, String)> = Vec::new(); // (account id, address)
         for account in self.state()?.accounts {
             if only.is_some_and(|id| id != account.id) || account.game == Game::Valorant {
@@ -91,7 +103,7 @@ impl Switcher {
             let address = Self::lookup_region(&account).zip(account.riot_id.as_deref()).and_then(|(region, id)| opgg::profile_url(region, id));
             match address {
                 None => result.skipped += 1,
-                Some(_) if only.is_none() && !all && now.saturating_sub(account.looked_at) < every => {}
+                Some(_) if only.is_none() && !all && now.saturating_sub(account.looked_at) < wait_for(&account, settings.refresh_minutes) => {}
                 Some(address) => due.push((account.id, address)),
             }
         }
@@ -126,6 +138,7 @@ impl Switcher {
                     let at = self.now();
                     let _ = self.update_account(id, |acc, _| {
                         acc.looked_at = at;
+                        acc.quiet_looks = acc.quiet_looks.saturating_add(1);
                         acc.lookup_problem = Some(problem.to_string());
                         Ok(())
                     });
@@ -185,6 +198,7 @@ impl Switcher {
             acc.icon = acc.icon.or(profile.icon);
             let changed = (&acc.rank, acc.level, acc.wins, acc.losses, acc.icon, &acc.lookup_problem)
                 != (&before.rank, before.level, before.wins, before.losses, before.icon, &before.lookup_problem);
+            acc.quiet_looks = if changed { 0 } else { acc.quiet_looks.saturating_add(1) };
             Ok(changed)
         })
     }
@@ -205,6 +219,7 @@ impl Switcher {
             if acc.riot_id.as_deref() != riot_id || acc.region != region {
                 // Looked up afresh under the new name.
                 acc.looked_at = 0;
+                acc.quiet_looks = 0;
                 acc.lookup_problem = None;
             }
             acc.riot_id = riot_id.map(str::to_string);

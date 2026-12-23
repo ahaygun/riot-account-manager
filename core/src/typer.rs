@@ -622,7 +622,17 @@ mod win {
                 let woke: Vec<IUIAutomationElement> = if after.len() == before.len() {
                     before.iter().zip(&after).filter(|((_, was), (_, is))| !*was && *is).map(|(_, (b, _))| b.clone()).collect()
                 } else {
-                    Vec::new()
+                    // The page gained or lost a button (one that shows the
+                    // password, say), so places no longer match up. The
+                    // buttons seen before are asked themselves; one that is
+                    // gone does not answer. A button that is new is never
+                    // taken for the sign-in button.
+                    before
+                        .iter()
+                        // SAFETY: as above.
+                        .filter(|(b, was)| !*was && unsafe { b.CurrentIsEnabled() }.is_ok_and(|on| on.as_bool()))
+                        .map(|(b, _)| b.clone())
+                        .collect()
                 };
                 if let [submit] = woke.as_slice() {
                     break submit.clone();

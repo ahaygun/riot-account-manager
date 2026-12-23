@@ -19,10 +19,10 @@ pub mod switcher;
 pub mod typer;
 pub mod vault;
 
-pub use api::{ClientApi, Identity, LeagueInfo, LocalApi, LoginState};
+pub use api::{ClientApi, Identity, LeagueInfo, LeagueSettings, LocalApi, LoginState, SettingsPart, StartAnswer};
 pub use procs::{Procs, SysProcs};
 pub use store::{Account, Config, Env, Game};
-pub use switcher::{Error, Imported, LoginOutcome, Refreshed, Switcher, Timing, View};
+pub use switcher::{Applied, Error, GameSettings, Imported, LoginOutcome, Refreshed, SettingsRecord, Switcher, Timing, View};
 pub use net::{Gate, HttpTransport, NetSettings, Purpose};
 pub use store::Ban;
 pub use api::AuthProblem;

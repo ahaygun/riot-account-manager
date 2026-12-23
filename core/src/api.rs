@@ -44,6 +44,42 @@ pub enum AuthProblem {
     Captcha,
 }
 
+/// What Riot Client said to a request to start a game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartAnswer {
+    Accepted,
+    /// It took the request and has not answered yet. Riot Client answers
+    /// only once the game's own client is up, which takes five to ten
+    /// seconds: the game is on its way.
+    Working,
+    /// It said no, or could not be asked at all.
+    Refused,
+}
+
+/// League's in-game settings as its client gives them: sections of named
+/// values. The client keeps the hotkeys apart from everything else.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LeagueSettings {
+    pub game: Value,
+    pub input: Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsPart {
+    Game,
+    /// The hotkeys.
+    Input,
+}
+
+impl SettingsPart {
+    fn path(self) -> &'static str {
+        match self {
+            SettingsPart::Game => "/lol-game-settings/v1/game-settings",
+            SettingsPart::Input => "/lol-game-settings/v1/input-settings",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LeagueInfo {
     pub puuid: Option<String>,
@@ -65,12 +101,33 @@ pub trait ClientApi: Send + Sync {
     /// session to disk. Returns false if it could not be asked.
     fn quit(&self) -> bool;
     /// Starts a game the way the client's Play button does.
-    fn start_product(&self, product: &str) -> bool;
+    fn start_product(&self, product: &str) -> StartAnswer;
     /// Summoner details from the League client, if it is running.
     fn league(&self) -> Option<LeagueInfo>;
     /// Where the League client is in a match's life ("Lobby",
     /// "ChampSelect", "InProgress", ...), if it is running.
     fn league_phase(&self) -> Option<String>;
+    /// Tells one run of Riot Client's local server from another: it
+    /// changes when the client restarts itself into the background, and is
+    /// `None` while no server is up.
+    fn instance(&self) -> Option<u64> {
+        None
+    }
+    /// The in-game settings of the account the League client is signed in
+    /// to; `None` while there is no such client or it has not loaded them.
+    fn league_settings(&self) -> Option<LeagueSettings> {
+        None
+    }
+    /// Changes the settings named in `values` and leaves the rest alone.
+    /// `false` when the client did not take it.
+    fn change_league_settings(&self, _part: SettingsPart, _values: &Value) -> bool {
+        false
+    }
+    /// Has the League client save its settings to the account. `false`
+    /// when it did not confirm.
+    fn save_league_settings(&self) -> bool {
+        false
+    }
     /// What stands in the way of a sign-in that was just sent, if the
     /// client says. `None` both for "nothing" and for "does not say".
     fn auth_problem(&self) -> Option<AuthProblem> {
@@ -146,6 +203,28 @@ fn request(access: &Access, method: reqwest::Method, path: &str) -> Result<Optio
 
 fn get(access: &Access, path: &str) -> Result<Option<Value>, ()> {
     request(access, reqwest::Method::GET, path)
+}
+
+/// A request with a body of its own. The answer's JSON, on success only.
+fn send(access: &Access, method: reqwest::Method, path: &str, body: Option<&Value>) -> Option<Value> {
+    let url = format!("{}://127.0.0.1:{}{}", access.scheme, access.port, path);
+    let mut request = http().request(method, url).basic_auth("riot", Some(&access.password));
+    if let Some(body) = body {
+        request = request.json(body);
+    }
+    let answer = request.send().ok().filter(|a| a.status().is_success())?;
+    Some(answer.json::<Value>().unwrap_or(Value::Null))
+}
+
+fn start_on(access: &Access, product: &str) -> StartAnswer {
+    let url = format!("{}://127.0.0.1:{}/product-launcher/v1/products/{product}/patchlines/live", access.scheme, access.port);
+    match http().post(url).basic_auth("riot", Some(&access.password)).send() {
+        Ok(answer) if answer.status().is_success() => StartAnswer::Accepted,
+        // The connection was made and the request sent; what ran out is
+        // our patience with the answer.
+        Err(e) if e.is_timeout() && !e.is_connect() => StartAnswer::Working,
+        _ => StartAnswer::Refused,
+    }
 }
 
 fn text(v: &Value, key: &str) -> Option<String> {
@@ -312,6 +391,17 @@ impl LocalApi {
     }
 }
 
+impl LocalApi {
+    /// A request to the League client that changes something. It is sent
+    /// once: to the client found by a question just before it, never
+    /// repeated at another. The answer's JSON, on success.
+    fn league_send(&self, method: reqwest::Method, path: &str, body: Option<&Value>) -> Option<Value> {
+        self.league_get("/lol-game-settings/v1/ready")?;
+        let access = self.remembered_league_dir().and_then(|d| read_lockfile(&d.join("lockfile")))?;
+        send(&access, method, path, body)
+    }
+}
+
 impl ClientApi for LocalApi {
     fn login(&self) -> LoginState {
         let Some(access) = self.riot() else { return LoginState::Unknown };
@@ -358,15 +448,22 @@ impl ClientApi for LocalApi {
         auth_problem_from(&answer)
     }
 
+    fn instance(&self) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        // Every run writes its own lockfile, with a new port and password.
+        let access = self.riot()?;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (access.port, access.password.as_str()).hash(&mut h);
+        Some(h.finish())
+    }
+
     fn quit(&self) -> bool {
         let Some(access) = self.riot() else { return false };
         request(&access, reqwest::Method::POST, "/process-control/v1/process/quit").is_ok()
     }
 
-    fn start_product(&self, product: &str) -> bool {
-        let Some(access) = self.riot() else { return false };
-        let path = format!("/product-launcher/v1/products/{product}/patchlines/live");
-        matches!(request(&access, reqwest::Method::POST, &path), Ok(Some(_)))
+    fn start_product(&self, product: &str) -> StartAnswer {
+        self.riot().map_or(StartAnswer::Refused, |access| start_on(&access, product))
     }
 
     fn league(&self) -> Option<LeagueInfo> {
@@ -384,6 +481,22 @@ impl ClientApi for LocalApi {
                 .and_then(|r| crate::opgg::region_code(&r))
                 .map(str::to_string),
         })
+    }
+
+    fn league_settings(&self) -> Option<LeagueSettings> {
+        // Before it is ready the client answers with defaults.
+        if self.league_get("/lol-game-settings/v1/ready")? != Value::Bool(true) {
+            return None;
+        }
+        Some(LeagueSettings { game: self.league_get(SettingsPart::Game.path())?, input: self.league_get(SettingsPart::Input.path())? })
+    }
+
+    fn change_league_settings(&self, part: SettingsPart, values: &Value) -> bool {
+        self.league_send(reqwest::Method::PATCH, part.path(), Some(values)).is_some()
+    }
+
+    fn save_league_settings(&self) -> bool {
+        self.league_send(reqwest::Method::POST, "/lol-game-settings/v1/save", None).is_some_and(|said| said != Value::Bool(false))
     }
 
     fn league_phase(&self) -> Option<String> {
@@ -404,6 +517,65 @@ mod tests {
         assert!(parse_lockfile("garbage").is_none());
         assert!(parse_lockfile("a:1:80:pw:https").is_none());
         assert!(parse_lockfile("a:1:5000:pw:ftp").is_none());
+    }
+
+    /// A server for one request on a port of its own. It answers with
+    /// `answer`, or, without one, takes the request and says nothing until
+    /// the other side hangs up. Gives back what it was sent.
+    fn server(answer: Option<&'static str>) -> (Access, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let thread = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut got = Vec::new();
+            let mut part = [0u8; 4096];
+            loop {
+                let n = stream.read(&mut part).unwrap_or(0);
+                got.extend_from_slice(&part[..n]);
+                let text = String::from_utf8_lossy(&got).to_string();
+                let length = text.to_lowercase().split("content-length: ").nth(1).and_then(|l| l.split("\r\n").next()?.parse::<usize>().ok()).unwrap_or(0);
+                let whole = text.split_once("\r\n\r\n").is_some_and(|(_, body)| body.len() >= length);
+                if n == 0 || (whole && answer.is_some()) {
+                    if let Some(answer) = answer {
+                        let _ = stream.write_all(answer.as_bytes());
+                    }
+                    return text;
+                }
+            }
+        });
+        (Access { port, password: "pw".into(), scheme: "http" }, thread)
+    }
+
+    #[test]
+    fn a_start_that_is_not_answered_yet_is_not_a_refusal() {
+        let (access, asked) = server(Some("HTTP/1.1 200 OK\r\ncontent-length: 4\r\nconnection: close\r\n\r\n\"ok\""));
+        assert_eq!(start_on(&access, "league_of_legends"), StartAnswer::Accepted);
+        assert!(asked.join().unwrap().starts_with("POST /product-launcher/v1/products/league_of_legends/patchlines/live "));
+        let (access, _asked) = server(Some("HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"));
+        assert_eq!(start_on(&access, "x"), StartAnswer::Refused);
+        // As a real client does while the game is starting.
+        let (access, _asked) = server(None);
+        assert_eq!(start_on(&access, "x"), StartAnswer::Working);
+        // Nobody there: a port that was just given back.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        assert_eq!(start_on(&Access { port, password: "pw".into(), scheme: "http" }, "x"), StartAnswer::Refused);
+    }
+
+    #[test]
+    fn settings_go_out_as_json_and_a_refusal_is_a_refusal() {
+        let (access, asked) = server(Some("HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}"));
+        let values = json!({"HUD": {"MinimapScale": 1.5}});
+        assert_eq!(send(&access, reqwest::Method::PATCH, SettingsPart::Game.path(), Some(&values)), Some(json!({})));
+        let asked = asked.join().unwrap();
+        assert!(asked.starts_with("PATCH /lol-game-settings/v1/game-settings "), "{asked}");
+        assert!(asked.to_lowercase().contains("content-type: application/json"));
+        assert!(asked.ends_with(r#"{"HUD":{"MinimapScale":1.5}}"#));
+        let (access, _asked) = server(Some("HTTP/1.1 400 Bad Request\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}"));
+        assert_eq!(send(&access, reqwest::Method::PATCH, SettingsPart::Input.path(), Some(&values)), None);
+        // Saving is confirmed with a word of its own, or with no body at all.
+        let (access, _asked) = server(Some("HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n"));
+        assert_eq!(send(&access, reqwest::Method::POST, "/lol-game-settings/v1/save", None), Some(Value::Null));
     }
 
     #[test]

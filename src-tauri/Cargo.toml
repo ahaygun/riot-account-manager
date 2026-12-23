@@ -1,6 +1,6 @@
 [package]
 name = "quickswitch"
-version = "0.6.5"
+version = "0.6.6"
 edition = "2021"
 
 [build-dependencies]
@@ -11,6 +11,7 @@ quickswitch-core = { path = "../core" }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-global-shortcut = "2"
+tauri-plugin-notification = "2"
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "zip"] }

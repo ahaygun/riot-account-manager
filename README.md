@@ -66,7 +66,7 @@ Maç açıkken geçiş yapılmaz; **Maç bitince geç** ile sıraya alınabilir.
 
 Uygulama ilk açılışta bir kez sorar: hesaplarının güncel rankını göstereyim mi? **Aç** dersen her League hesabının herkese açık [OP.GG](https://op.gg) sayfasına Riot ID'si ve bölgesiyle bakar, profil simgelerini Riot'un resim sunucusundan alır. **Kapalı kalsın** dersen hiçbir şey değişmez; uygulama eskisi gibi yalnızca güncelleme denetimi yapar.
 
-- Rank kendiliğinden yenilenir (varsayılan: hesap başına 30 dakikada bir). Üstteki yenile düğmesi hepsine şimdi bakar; bir hesaba sağ tıklayıp **Rankı yenile** yalnızca ona bakar.
+- Rank kendiliğinden yenilenir (varsayılan: hesap başına 12 saatte bir; rankı değişmeyen hesaplara daha seyrek). Üstteki yenile düğmesi hepsine şimdi bakar; bir hesaba sağ tıklayıp **Rankı yenile** yalnızca ona bakar.
 - Riot ID ve bölge, hesaba bir kez League ile girilince öğrenilir. İstersen hesap ayarlarından elle de yazabilirsin; böylece hiç girmediğin hesabın rankı da görünür.
 - League istemcisi o hesapla açıkken okunan rank, OP.GG'den gelen daha eski bilginin önündedir.
 - VALORANT rankı henüz gösterilmez.
@@ -75,9 +75,19 @@ Uygulama ilk açılışta bir kez sorar: hesaplarının güncel rankını göste
 
 Bir hesaba **sağ tıklayınca** kısa bir menü açılır: hesaba geç, rankı yenile, Riot ID'yi kopyala, OP.GG'de aç, hesap ayarları.
 
+## Oyun ayarları
+
+League'deki tuş, arayüz, kamera, ses ve sohbet ayarlarını isimle kaydedip istediğin zaman geri dönebilirsin. League istemcisi açıkken soldaki **Oyun ayarları** bölümünden:
+
+- **Kaydet:** açık hesabın o anki ayarlarını verdiğin adla saklar. Hesapta bir şey değişmez, var olan bir kaydın üstüne yazılmaz.
+- **Bu ayara geç:** seçtiğin kaydı açık hesaba uygular. Hesabın önceki ayarı, bir kayıtta zaten yoksa, önce "(otomatik yedek)" adıyla saklanır.
+- Hesap değiştirmek ayarlara dokunmaz: her hesap kendi ayarıyla açılır. Bir kayıt yalnızca sen seçince uygulanır.
+- Çözünürlük, grafik, mikrofon ve dil bu bilgisayara ait sayılır; kaydedilmez ve değiştirilmez.
+- Maçta, sırada ve şampiyon seçiminde kapalıdır. Yalnızca League ve TFT içindir.
+
 ## Pencere
 
-Solda bölümler durur: **Hesaplar**, **Taşı ve yedekle**, **Güvenlik**, **İnternet**, **Tanı kaydı**, **Ayarlar**. Altında kilit açıksa kilitleme düğmesi ve sürüm.
+Solda bölümler durur: **Hesaplar**, **Oyun ayarları**, **Taşı ve yedekle**, **Güvenlik**, **İnternet**, **Tanı kaydı**, **Ayarlar**. Altında kilit açıksa kilitleme düğmesi ve sürüm.
 
 Bir hesaba geçerken pencerenin altında **geçiş hattı** belirir: Riot Client'ın kapanması, oturumun yerine konması, istemcinin açılması, girişin kabulü, gerekiyorsa şifreyle giriş ve oyunun açılması birer durak olarak görünür. Geçilen duraklar yeşil, o anki durak sarıdır; bir şey durursa hangi durakta durduğu kırmızı kalır. Giriş takibi **İptal** ile bırakılabilir.
 

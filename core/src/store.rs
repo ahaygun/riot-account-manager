@@ -115,6 +115,8 @@ pub struct Account {
     pub rank_from: Option<String>,
     /// Unix seconds of the last look at the public profile, whatever came of it.
     pub looked_at: u64,
+    /// How many looks in a row found nothing new.
+    pub quiet_looks: u32,
     /// Why the last look found nothing: "not_found" when there is no such
     /// Riot ID in that region.
     pub lookup_problem: Option<String>,

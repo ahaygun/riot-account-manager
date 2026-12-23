@@ -9,6 +9,7 @@ Her şey `%LOCALAPPDATA%\QuickSwitch\` içinde durur. `Roaming` yerine `Local` s
 | Dosya | İçerik | Koruma |
 |---|---|---|
 | `accounts.bin` | Hesap adları, Riot ID, son bilinen lig, ayarlar | DPAPI |
+| `game-settings.bin` | İsimli oyun ayarı kayıtları (tuşlar, arayüz, kamera, ses, sohbet) | DPAPI |
 | `snapshots\*.bin` | "Oturumu açık tut" oturumları | DPAPI, kilit açıksa ayrıca ana şifre |
 | `secrets\*.bin` | Kaydetmeyi seçtiğin kullanıcı adı ve şifreler | DPAPI, kilit açıksa ayrıca ana şifre |
 | `vault.json` | Kilit için tuz, Argon2 ayarları ve doğrulama değeri | Ana şifreyi ya da anahtarı içermez |

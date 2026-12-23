@@ -30,7 +30,7 @@ const RIOT_PATHS: [&str; 9] = [
     "/entitlements/v1/token",
     "/patch/v1/installs",
 ];
-const LEAGUE_PATHS: [&str; 7] = [
+const LEAGUE_PATHS: [&str; 10] = [
     "/lol-summoner/v1/current-summoner",
     "/lol-ranked/v1/current-ranked-stats",
     "/lol-gameflow/v1/gameflow-phase",
@@ -38,6 +38,9 @@ const LEAGUE_PATHS: [&str; 7] = [
     "/lol-inventory/v1/wallet/lol_blue_essence",
     "/lol-champions/v1/owned-champions-minimal",
     "/lol-patch/v1/products/league_of_legends/state",
+    "/lol-game-settings/v1/ready",
+    "/lol-game-settings/v1/game-settings",
+    "/lol-game-settings/v1/input-settings",
 ];
 
 /// Whether a key is an id (an account, a session, a season) rather than a

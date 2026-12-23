@@ -5,8 +5,8 @@
 use quickswitch_core::store::{save_json, Config};
 use quickswitch_core::{AuthProblem, Ban};
 use quickswitch_core::{
-    ClientApi, Env, Error, Game, Identity, KdfParams, LeagueInfo, LoginOutcome, LoginState, LoginTyper, Procs, Switcher,
-    Timing, UiTarget,
+    ClientApi, Env, Error, Game, Identity, KdfParams, LeagueInfo, LeagueSettings, LoginOutcome, LoginState, LoginTyper, Procs,
+    SettingsPart, StartAnswer, Switcher, Timing, UiTarget,
 };
 use std::fs;
 use std::io;
@@ -62,6 +62,26 @@ struct Sim {
     comes_back_at: Option<std::time::Instant>,
     /// What was still running when the client was started.
     launched_over: Vec<String>,
+    /// "Run in the background" is on: a quit restarts the client without
+    /// its window, and from there on it hears quits and ignores them.
+    background_mode: bool,
+    /// A quit takes a while, with the window gone first.
+    slow_quit: bool,
+    /// The client is on its way out or to the background until then. Its
+    /// window is gone; its session reaches the disk only at the end.
+    leaving_until: Option<std::time::Instant>,
+    /// Which run of the client's local server is up.
+    run: u64,
+    /// How the client answers a request to start a game.
+    start_answer: Option<StartAnswer>,
+    /// The in-game settings the League client has loaded, every change it
+    /// was sent, and how often it was told to save.
+    settings: Option<LeagueSettings>,
+    settings_sent: Vec<(SettingsPart, serde_json::Value)>,
+    settings_saves: u32,
+    /// The part the client refuses, and a setting it takes no notice of.
+    refuses_part: Option<SettingsPart>,
+    deaf_to: Option<&'static str>,
 }
 
 /// One object plays the processes, the local API and the keyboard, since
@@ -137,6 +157,15 @@ impl World {
 
 impl Procs for World {
     fn running(&self, names: &[String]) -> Vec<String> {
+        if self.sim().leaving_until.is_some_and(|at| std::time::Instant::now() >= at) {
+            self.stop(true);
+            let mut s = self.sim();
+            s.leaving_until = None;
+            if s.background_mode {
+                s.running = vec!["RiotClientServices.exe".into()];
+                s.run += 1;
+            }
+        }
         let mut s = self.sim();
         if s.comes_back_at.is_some_and(|at| std::time::Instant::now() >= at) {
             s.comes_back_at = None;
@@ -156,6 +185,7 @@ impl Procs for World {
         let client_dies = names.iter().any(|n| n == "RiotClientServices.exe");
         if client_dies {
             self.stop(false); // killed: nothing is written
+            self.sim().leaving_until = None;
         }
         self.sim().running.retain(|r| !names.contains(r));
     }
@@ -207,6 +237,18 @@ impl ClientApi for World {
             return false;
         }
         self.sim().quits += 1;
+        {
+            let mut s = self.sim();
+            let windowless = s.running == ["RiotClientServices.exe"];
+            if s.leaving_until.is_some() || (s.background_mode && windowless) {
+                return true; // heard, and nothing comes of it
+            }
+            if s.background_mode || s.slow_quit {
+                s.running = vec!["RiotClientServices.exe".into()];
+                s.leaving_until = Some(std::time::Instant::now() + Duration::from_millis(120));
+                return true;
+            }
+        }
         self.stop(true);
         let mut s = self.sim();
         if s.comes_back {
@@ -215,15 +257,45 @@ impl ClientApi for World {
         }
         true
     }
-    fn start_product(&self, product: &str) -> bool {
-        self.sim().started_products.push(product.into());
-        true
+    fn instance(&self) -> Option<u64> {
+        let s = self.sim();
+        (!s.running.is_empty()).then_some(s.run)
+    }
+    fn start_product(&self, product: &str) -> StartAnswer {
+        let mut s = self.sim();
+        s.started_products.push(product.into());
+        s.start_answer.unwrap_or(StartAnswer::Accepted)
     }
     fn league(&self) -> Option<LeagueInfo> {
         self.sim().league.clone()
     }
     fn league_phase(&self) -> Option<String> {
         self.sim().phase.clone()
+    }
+    fn league_settings(&self) -> Option<LeagueSettings> {
+        self.sim().settings.clone()
+    }
+    fn change_league_settings(&self, part: SettingsPart, values: &serde_json::Value) -> bool {
+        let mut s = self.sim();
+        s.settings_sent.push((part, values.clone()));
+        if s.refuses_part == Some(part) {
+            return false;
+        }
+        let deaf_to = s.deaf_to;
+        let Some(now) = s.settings.as_mut() else { return false };
+        let now = if part == SettingsPart::Game { &mut now.game } else { &mut now.input };
+        for (section, values) in values.as_object().unwrap() {
+            for (name, value) in values.as_object().unwrap() {
+                if deaf_to != Some(name.as_str()) {
+                    now[section][name] = value.clone();
+                }
+            }
+        }
+        true
+    }
+    fn save_league_settings(&self) -> bool {
+        self.sim().settings_saves += 1;
+        true
     }
 }
 
@@ -306,6 +378,7 @@ fn switcher(env: Env, w: &Arc<World>) -> Switcher {
     sw.kdf = KdfParams { memory_kib: 64, passes: 1 };
     sw.timing = Timing {
         quit_timeout: ms(300),
+        background_hold: ms(20),
         settle: ms(1),
         poll: ms(5),
         boot_wait: ms(200),
@@ -442,6 +515,77 @@ fn already_signed_in_only_starts_the_game() {
     assert_eq!(f.w.sim().quits, quits, "client was not restarted");
     assert_eq!(f.w.sim().launches.len(), launches);
     assert_eq!(f.w.sim().started_products, ["league_of_legends"]);
+}
+
+#[test]
+fn a_game_that_is_already_on_its_way_is_not_started_twice() {
+    let f = fixture("startanswer");
+    two_accounts(&f);
+    f.sw.switch("smurf", None).unwrap();
+    let launches = f.w.sim().launches.len();
+    // The client took the request and has not answered yet.
+    f.w.sim().start_answer = Some(StartAnswer::Working);
+    f.sw.switch("smurf", None).unwrap();
+    assert_eq!(f.w.sim().launches.len(), launches, "the request is being carried out");
+    // Only one that says no is asked the other way.
+    f.w.sim().start_answer = Some(StartAnswer::Refused);
+    f.sw.switch("smurf", None).unwrap();
+    assert_eq!(f.w.sim().launches.len(), launches + 1);
+}
+
+fn log_of(f: &Fixture) -> String {
+    fs::read_to_string(f.root.join("data").join("quickswitch.log")).unwrap_or_default()
+}
+
+#[test]
+fn a_client_that_goes_to_the_background_is_not_waited_out() {
+    let mut f = fixture("background");
+    two_accounts(&f);
+    f.sw.switch("ana-hesap", None).unwrap();
+    f.w.renew("A-2");
+    f.sw.timing.quit_timeout = Duration::from_secs(20);
+    f.w.sim().background_mode = true;
+    let start = std::time::Instant::now();
+    f.sw.switch("smurf", None).unwrap();
+    assert!(start.elapsed() < Duration::from_secs(5), "took {:?}", start.elapsed());
+    assert!(f.w.live_token().contains("B-1"));
+    assert!(log_of(&f).contains("in the background and stays there"));
+    assert!(!log_of(&f).contains("did not quit by itself"), "nothing went wrong, so nothing says so");
+    // It was stopped only after it had come up in the background, which is
+    // when the old session has reached the disk.
+    f.w.sim().background_mode = false;
+    f.sw.switch("ana-hesap", None).unwrap();
+    assert!(f.w.live_token().contains("A-2"), "the renewed session was kept");
+}
+
+#[test]
+fn a_client_already_in_the_background_is_not_waited_out_either() {
+    let mut f = fixture("windowless");
+    two_accounts(&f);
+    // Started with Windows: no window, and deaf to being asked to quit.
+    f.w.sim().running = vec!["RiotClientServices.exe".into()];
+    f.w.sim().background_mode = true;
+    f.sw.timing.quit_timeout = Duration::from_secs(20);
+    let start = std::time::Instant::now();
+    f.sw.switch("ana-hesap", None).unwrap();
+    assert!(start.elapsed() < Duration::from_secs(5), "took {:?}", start.elapsed());
+    assert!(f.w.live_token().contains("A-1"));
+    assert_eq!(f.w.sim().launched_over, Vec::<String>::new(), "the old one was gone before the new one started");
+}
+
+#[test]
+fn a_client_that_is_slow_to_quit_is_left_to_finish() {
+    let mut f = fixture("slowquit");
+    two_accounts(&f);
+    f.sw.switch("ana-hesap", None).unwrap();
+    f.w.renew("A-2");
+    f.sw.timing.quit_timeout = Duration::from_secs(20);
+    // Its window goes first; it looks like a background client but is not.
+    f.w.sim().slow_quit = true;
+    f.sw.switch("smurf", None).unwrap();
+    assert!(!log_of(&f).contains("in the background"));
+    f.sw.switch("ana-hesap", None).unwrap();
+    assert!(f.w.live_token().contains("A-2"), "it got to write the renewed session");
 }
 
 #[test]
@@ -1297,7 +1441,7 @@ fn no_leftovers(f: &Fixture) -> bool {
 
 #[test]
 fn a_lock_change_cut_short_is_finished_or_undone_on_the_next_start() {
-    let f = fixture("relock");
+    let f = fixture("relock-cut-short");
     two_accounts(&f);
     f.sw.set_credentials("ana-hesap", "ana_user", "s3cret").unwrap();
     let env = || Env { riot_games_dir: f.root.join("riot"), data_dir: f.root.join("data") };
@@ -1966,6 +2110,201 @@ fn accounts_are_looked_up_when_due_and_only_those_that_can_be() {
     web.put("https://op.gg/lol/summoners/euw/Yeni-TR1", 200, profile_page("Yeni#TR1 / Iron 4 0 LP / 0Win 5Lose Win rate 0%", 9, "x"));
     assert_eq!(f.sw.refresh_ranks(Some(&id), false).unwrap().changed, 1);
     assert_eq!(f.sw.view().unwrap().accounts[2].account.rank.as_deref(), Some("Iron IV 0 LP"));
+}
+
+#[test]
+fn an_account_nothing_happens_on_is_looked_at_less_and_less() {
+    let (f, web, clock) = online_fixture("net-quiet");
+    f.sw.set_game("smurf", Game::Valorant).unwrap(); // only Ana is looked up
+    web.put(ANA_PAGE, 200, profile_page("puuid-A#TR1 / Gold 2 45 LP / 1Win 1Lose Win rate 50%", 1, "x"));
+    let asked_after = |minutes: u64| {
+        clock.fetch_add(minutes * 60, std::sync::atomic::Ordering::SeqCst);
+        let before = web.asked().len();
+        f.sw.refresh_ranks(None, false).unwrap();
+        web.asked().len() - before
+    };
+    assert_eq!(asked_after(0), 1, "never looked at");
+    assert_eq!(asked_after(31), 1, "the first look brought something new, so the usual half hour");
+    assert_eq!((asked_after(31), asked_after(31)), (0, 1), "nothing new once: twice the wait");
+    assert_eq!((asked_after(100), asked_after(21)), (0, 1), "and twice that again");
+    assert_eq!((asked_after(100), asked_after(21)), (0, 1), "which is as far as it goes");
+
+    // Something changed on the page: back to the usual wait.
+    web.put(ANA_PAGE, 200, profile_page("puuid-A#TR1 / Gold 1 5 LP / 3Win 1Lose Win rate 75%", 1, "x"));
+    assert_eq!(asked_after(121), 1);
+    assert_eq!(asked_after(31), 1);
+    // Nothing new since, but the user signed in to it: it may be played.
+    clock.fetch_add(60, std::sync::atomic::Ordering::SeqCst);
+    f.sw.switch("ana-hesap", None).unwrap();
+    f.sw.await_login("ana-hesap", None, &never).unwrap();
+    assert_eq!(asked_after(31), 1);
+    // Asking by hand is never held back.
+    f.sw.refresh_ranks(Some("ana-hesap"), false).unwrap();
+    assert_eq!(f.sw.refresh_ranks(Some("ana-hesap"), false).unwrap().same, 1);
+
+    // The user's own choice can be as long as a week.
+    f.sw.set_net_settings(NetSettings { refresh_minutes: 10_080, ..ONLINE }).unwrap();
+    assert_eq!(f.sw.net_settings().refresh_minutes, 10_080);
+}
+
+/// The League client is up in the lobby, signed in to `puuid`, with the
+/// settings of that account: how far the minimap is scaled, and the key
+/// for the first spell.
+fn league_with(f: &Fixture, puuid: &str, minimap: f64, key: &str) {
+    let mut s = f.w.sim();
+    s.phase = Some("None".into());
+    s.league = Some(LeagueInfo { puuid: Some(puuid.into()), riot_id: Some(format!("{puuid}#TR1")), ..LeagueInfo::default() });
+    s.settings = Some(LeagueSettings {
+        game: serde_json::json!({
+            "General": {"Width": 2560, "WindowMode": 2, "GameMouseSpeed": 9},
+            "HUD": {"MinimapScale": minimap, "FlipMiniMap": false},
+            "Performance": {"ShadowQuality": 3}
+        }),
+        input: serde_json::json!({"GameEvents": {"evtCastSpell1": key, "evtCastSpell2": "[w]"}}),
+    });
+}
+
+fn minimap_and_key(f: &Fixture) -> (f64, String) {
+    let s = f.w.sim();
+    let now = s.settings.as_ref().unwrap();
+    (now.game["HUD"]["MinimapScale"].as_f64().unwrap(), now.input["GameEvents"]["evtCastSpell1"].as_str().unwrap().to_string())
+}
+
+#[test]
+fn a_record_of_game_settings_can_be_put_in_place_and_taken_back() {
+    let f = fixture("gset");
+    two_accounts(&f);
+    league_with(&f, "puuid-A", 1.0, "[q]");
+    f.sw.save_game_settings("  Ana ayarım ").unwrap();
+    let seen = f.sw.game_settings().unwrap();
+    assert_eq!((seen.league, seen.account.as_deref()), ("ready", Some("Ana Hesap")));
+    assert_eq!((seen.records[0].name.as_str(), seen.records[0].account.as_deref()), ("Ana ayarım", Some("Ana Hesap")));
+    assert!(seen.records[0].in_use);
+
+    // Another account comes up with settings of its own, and keeps them.
+    league_with(&f, "puuid-B", 0.5, "[a]");
+    let seen = f.sw.game_settings().unwrap();
+    assert!(!seen.records[0].in_use);
+    assert!(f.w.sim().settings_sent.is_empty(), "looking changes nothing");
+
+    // Chosen by hand, the record goes over; what was there becomes a record too.
+    let ana = seen.records[0].id.clone();
+    let done = f.sw.apply_game_settings(&ana).unwrap();
+    assert_eq!((done.changed, done.not_taken, done.saved), (2, Some(0), true));
+    assert_eq!(done.account.as_deref(), Some("Smurf"));
+    assert_eq!(done.backup.as_deref(), Some("Smurf (otomatik yedek)"));
+    assert_eq!(minimap_and_key(&f), (1.0, "[q]".into()));
+    assert_eq!(f.w.sim().settings_saves, 1);
+    let sent = f.w.sim().settings_sent.clone();
+    assert_eq!(sent[0], (SettingsPart::Game, serde_json::json!({"HUD": {"MinimapScale": 1.0}})), "only what differs is sent");
+
+    // And back again. Both are in records by now, so no more are made.
+    let backup = f.sw.game_settings().unwrap().records[1].clone();
+    assert!(backup.automatic && !backup.in_use);
+    assert_eq!(f.sw.apply_game_settings(&backup.id).unwrap().backup, None);
+    assert_eq!(minimap_and_key(&f), (0.5, "[a]".into()));
+    assert_eq!(f.sw.game_settings().unwrap().records.len(), 2);
+    // Putting in place what is in place sends nothing.
+    let before = f.w.sim().settings_sent.len();
+    assert_eq!(f.sw.apply_game_settings(&backup.id).unwrap().changed, 0);
+    assert_eq!(f.w.sim().settings_sent.len(), before);
+}
+
+#[test]
+fn records_of_game_settings_are_never_written_over() {
+    let f = fixture("gset-names");
+    two_accounts(&f);
+    league_with(&f, "puuid-A", 1.0, "[q]");
+    f.sw.save_game_settings("Turnuva").unwrap();
+    league_with(&f, "puuid-B", 0.5, "[a]");
+    let file = || fs::read(f.root.join("data").join("game-settings.bin")).unwrap();
+    let before = file();
+    assert!(matches!(f.sw.save_game_settings("turnuva"), Err(Error::SettingsNameTaken(_))));
+    assert!(matches!(f.sw.save_game_settings("  "), Err(Error::EmptyField(_))));
+    assert!(file() == before);
+
+    f.sw.save_game_settings("Smurf").unwrap();
+    let ids: Vec<String> = f.sw.game_settings().unwrap().records.into_iter().map(|r| r.id).collect();
+    assert_ne!(ids[0], ids[1], "saved within the same second");
+    assert!(matches!(f.sw.rename_game_settings(&ids[1], "TURNUVA"), Err(Error::SettingsNameTaken(_))));
+    f.sw.rename_game_settings(&ids[1], "Smurf ayarı").unwrap();
+    f.sw.rename_game_settings(&ids[1], "SMURF ayarı").unwrap(); // its own name is not taken
+    f.sw.remove_game_settings(&ids[0]).unwrap();
+    assert!(matches!(f.sw.remove_game_settings(&ids[0]), Err(Error::UnknownSettings)));
+    assert!(matches!(f.sw.apply_game_settings(&ids[0]), Err(Error::UnknownSettings)));
+    let left = f.sw.game_settings().unwrap().records;
+    assert_eq!(left.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["SMURF ayarı"]);
+    assert_eq!(minimap_and_key(&f), (0.5, "[a]".into()), "none of this touched the account");
+
+    // A damaged file is an error, not an empty list to start over from.
+    fs::write(f.root.join("data").join("game-settings.bin"), b"damaged").unwrap();
+    assert!(f.sw.game_settings().is_err());
+    assert!(f.sw.save_game_settings("Yeni").is_err());
+    assert!(file() == b"damaged");
+}
+
+#[test]
+fn switching_accounts_leaves_game_settings_alone() {
+    let f = fixture("gset-switch");
+    two_accounts(&f);
+    league_with(&f, "puuid-A", 1.0, "[q]");
+    f.sw.save_game_settings("Ana").unwrap();
+    f.sw.switch("ana-hesap", None).unwrap();
+    f.sw.await_login("ana-hesap", None, &never).unwrap();
+    f.sw.switch("smurf", None).unwrap();
+    f.sw.await_login("smurf", None, &never).unwrap();
+    assert!(f.w.sim().settings_sent.is_empty());
+    assert_eq!(f.w.sim().settings_saves, 0);
+}
+
+#[test]
+fn game_settings_wait_for_a_client_that_is_free() {
+    let f = fixture("gset-busy");
+    two_accounts(&f);
+    league_with(&f, "puuid-A", 1.0, "[q]");
+    f.sw.save_game_settings("Ana").unwrap();
+    let id = f.sw.game_settings().unwrap().records[0].id.clone();
+    for phase in ["Matchmaking", "ReadyCheck", "ChampSelect", "InProgress", "WaitingForStats"] {
+        f.w.sim().phase = Some(phase.into());
+        assert!(matches!(f.sw.apply_game_settings(&id), Err(Error::LeagueBusy)), "{phase}");
+        assert!(matches!(f.sw.save_game_settings("Yeni"), Err(Error::LeagueBusy)), "{phase}");
+        assert_eq!(f.sw.game_settings().unwrap().league, "busy");
+    }
+    // The game itself is up although the client says otherwise.
+    f.w.sim().phase = Some("None".into());
+    f.w.sim().running.push("League of Legends.exe".into());
+    assert!(matches!(f.sw.apply_game_settings(&id), Err(Error::LeagueBusy)));
+    f.w.sim().running.clear();
+    // No client; and one that is up but has not loaded the settings.
+    f.w.sim().phase = None;
+    assert!(matches!(f.sw.apply_game_settings(&id), Err(Error::LeagueNotOpen)));
+    f.w.sim().phase = Some("None".into());
+    f.w.sim().settings = None;
+    let seen = f.sw.game_settings().unwrap();
+    assert_eq!((seen.league, seen.records.len()), ("closed", 1), "the records are listed all the same");
+    assert!(f.w.sim().settings_sent.is_empty());
+}
+
+#[test]
+fn settings_the_client_does_not_take_are_put_back_or_told() {
+    let f = fixture("gset-refused");
+    two_accounts(&f);
+    league_with(&f, "puuid-A", 1.0, "[q]");
+    f.sw.save_game_settings("Ana").unwrap();
+    let id = f.sw.game_settings().unwrap().records[0].id.clone();
+    league_with(&f, "puuid-B", 0.5, "[a]");
+
+    // The first half is taken and the second refused: neither stays.
+    f.w.sim().refuses_part = Some(SettingsPart::Input);
+    assert!(matches!(f.sw.apply_game_settings(&id), Err(Error::SettingsRefused)));
+    assert_eq!(minimap_and_key(&f), (0.5, "[a]".into()));
+    assert_eq!(f.sw.game_settings().unwrap().records.len(), 2, "the copy made beforehand is there too");
+
+    // Taken with a yes, and yet one setting is not what it was asked to be.
+    f.w.sim().refuses_part = None;
+    f.w.sim().deaf_to = Some("evtCastSpell1");
+    let done = f.sw.apply_game_settings(&id).unwrap();
+    assert_eq!((done.changed, done.not_taken), (2, Some(1)));
 }
 
 #[test]

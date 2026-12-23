@@ -27,7 +27,7 @@ try { gameFilter = localStorage.getItem("gameFilter") || "all"; } catch {}
 const errorText = (e) => (e && e.message) || String(e);
 const errorKind = (e) => (e && e.kind) || "other";
 
-const VIEWS = ["list", "edit", "wizard", "unlock", "security", "settings", "data", "net", "log"];
+const VIEWS = ["list", "edit", "wizard", "unlock", "security", "settings", "game", "data", "net", "log"];
 // The rail marks the page that is open; an account's settings, the wizard
 // and the unlock prompt all belong to the accounts.
 const RAIL_HOME = { edit: "list", wizard: "list", unlock: "list" };
@@ -153,7 +153,7 @@ function renderStatus() {
   const shown = Object.keys(STATUS).filter((key) => key !== "all" && key !== "open" && counts[key]);
   if (!shown.includes(statusFilter)) statusFilter = "all";
   $("status").hidden = !shown.length;
-  $("status").replaceChildren(...["all", ...shown].map((key) => {
+  draw($("status"), ["all", ...shown].map((key) => {
     const b = document.createElement("button");
     b.type = "button";
     b.setAttribute("role", "radio");
@@ -283,6 +283,52 @@ function hotkeyLabel(hotkey) {
   return hotkey.replace(/Key|Digit/g, "").replace("Numpad", "Num ");
 }
 
+// ---- drawing without disturbing ------------------------------------------------
+// The state is asked for every couple of seconds and most answers change
+// nothing. Only what differs is put on the page: a button that is replaced
+// loses the keyboard's focus, and one that is replaced between press and
+// release loses the click.
+
+const drawnFrom = new WeakMap(); // row -> what its buttons act on
+let pressed = false;   // the pointer is down on the list
+let drawLater = false; // something was not drawn because of it
+
+// Puts `nodes` into `box`, keeping every child that would come out the same.
+function draw(box, nodes) {
+  const old = [...box.children];
+  const same = (a, b) => a.isEqualNode(b) && drawnFrom.get(a) === drawnFrom.get(b);
+  const names = (list) => list.map((n) => n.dataset.id || n.dataset.status || "").join("|");
+  const focused = box.contains(document.activeElement) ? document.activeElement : null;
+  const at = focused && old.findIndex((n) => n.contains(focused));
+  const controls = (n) => [n, ...n.querySelectorAll("button")];
+  const place = focused && { name: names([old[at]]), control: controls(old[at]).indexOf(focused) };
+
+  if (old.length === nodes.length && names(old) === names(nodes)) {
+    nodes.forEach((node, i) => { if (!same(old[i], node)) old[i].replaceWith(node); });
+  } else {
+    box.replaceChildren(...nodes);
+  }
+  if (!focused || document.activeElement === focused) return;
+  const home = [...box.children].find((n) => names([n]) === place.name);
+  const control = home && controls(home)[place.control];
+  if (control) control.focus({ preventScroll: true });
+}
+
+$("accounts").addEventListener("pointerdown", () => { pressed = true; }, { capture: true });
+function released() {
+  if (!pressed) return;
+  // The click comes right after the release, and needs its button there.
+  setTimeout(() => {
+    pressed = false;
+    if (!drawLater) return;
+    drawLater = false;
+    render();
+  }, 0);
+}
+for (const event of ["pointerup", "pointercancel", "blur"]) window.addEventListener(event, released);
+// A release that happened where the window could not see it.
+window.addEventListener("pointermove", (e) => { if (!e.buttons) released(); });
+
 function render() {
   renderGameFilter();
   renderStatus();
@@ -294,9 +340,13 @@ function render() {
   // Accounts animate in only when the set of them changes, not on the
   // periodic refresh.
   const ids = view.accounts.map((a) => a.id).sort().join("|");
-  $("accounts").classList.toggle("arriving", ids !== shownIds);
-  shownIds = ids;
-  $("accounts").replaceChildren(...rows);
+  if (pressed) {
+    drawLater = true;
+  } else {
+    $("accounts").classList.toggle("arriving", ids !== shownIds);
+    shownIds = ids;
+    draw($("accounts"), rows);
+  }
   $("tools").hidden = view.accounts.length < 2;
 
   const update = view.update || {};
@@ -551,6 +601,8 @@ function row(a, i) {
   acts.append(more);
 
   li.append(go, acts);
+  // What its buttons act on, which is more than what is written on it.
+  drawnFrom.set(li, JSON.stringify(a));
   li.addEventListener("contextmenu", (e) => openMenu(e, a));
   return li;
 }
@@ -575,6 +627,7 @@ async function refresh() {
   if (wizard) wizardTick();
   if (!$("view-security").hidden) fillSecurity();
   if (!$("view-settings").hidden) fillSettings();
+  if (!$("view-game").hidden) fillGame();
 }
 
 // ---- the track: what a switch is doing -----------------------------------------
@@ -777,6 +830,7 @@ function endDrag() {
   const ids = rows.map((r) => r.dataset.id);
   ids.splice(to, 0, ids.splice(from, 1)[0]);
   selected = to;
+  pressed = false; // no click will come of this: the new order shows at once
   saveVisibleOrder(ids);
 }
 
@@ -1404,6 +1458,152 @@ window.addEventListener("focus", () => {
   if (!$("view-list").hidden) $("filter").focus();
   refresh();
 });
+// ---- game settings ---------------------------------------------------------------
+// Named copies of League's in-game settings. Nothing here happens by
+// itself: a copy is made, and put in place, only when a button is pressed.
+
+let renaming = null;  // id of the record whose name is being edited
+let removing = null;  // id of the record whose "Sil" waits for a second click
+let gameBusy = false; // a request is on its way
+let gameAsked = 0;    // when the League client was last asked, in ms
+
+function gameSay(text, isError = false) {
+  $("game-message").className = isError ? "hint error" : "hint";
+  $("game-message").textContent = text;
+}
+
+// Runs one request and says how it went; `done` turns its answer into words.
+async function gameCall(button, command, args, done) {
+  if (gameBusy) return false;
+  gameBusy = true;
+  let ok = true;
+  try {
+    const answer = await whileWorking(button, () => invoke(command, args));
+    gameSay(done(answer));
+  } catch (err) {
+    ok = false;
+    gameSay(errorText(err), true);
+  }
+  gameBusy = false;
+  await fillGame(true);
+  return ok;
+}
+
+function appliedText(done) {
+  const whose = done.account ? `"${done.account}" hesabı` : "Hesap";
+  if (!done.changed) return `${whose} zaten "${done.name}" ayarında.`;
+  const parts = [`${whose} "${done.name}" ayarına geçti (${done.changed - (done.not_taken || 0)} ayar değişti).`];
+  if (done.backup) parts.push(`Önceki ayarı "${done.backup}" adıyla saklandı.`);
+  if (done.not_taken) parts.push(`${done.not_taken} ayarı League kabul etmedi.`);
+  if (done.not_taken == null) parts.push("League'den sonuç okunamadı; oyuna girmeden ayarlarını denetle.");
+  if (!done.saved) parts.push("League kaydettiğini doğrulamadı; bir sonraki girişte eski ayar dönebilir.");
+  return parts.join(" ");
+}
+
+function recordRow(r, ready) {
+  const li = document.createElement("li");
+  li.dataset.id = r.id;
+  const button = (text, cls, run) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = cls;
+    b.textContent = text;
+    b.addEventListener("click", () => run(b));
+    return b;
+  };
+  const acts = document.createElement("span");
+  acts.className = "row";
+
+  if (renaming === r.id) {
+    const input = document.createElement("input");
+    input.type = "text";
+    input.maxLength = 40;
+    input.value = r.name;
+    input.spellcheck = false;
+    input.setAttribute("aria-label", "Yeni ad");
+    const stop = () => { renaming = null; fillGame(true); };
+    const save = button("Kaydet", "primary", async (b) => {
+      if (await gameCall(b, "rename_game_settings", { id: r.id, name: input.value }, () => "Ad değiştirildi.")) stop();
+    });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") save.click();
+      if (e.key === "Escape") stop();
+    });
+    acts.append(save, button("Vazgeç", "", stop));
+    li.append(input, acts);
+    return li;
+  }
+
+  const who = document.createElement("span");
+  who.className = "who";
+  const name = document.createElement("b");
+  name.textContent = r.name;
+  if (r.automatic) name.append(tag("otomatik yedek"));
+  if (r.in_use) name.append(tag("kullanılıyor"));
+  const from = document.createElement("span");
+  from.className = "hint";
+  const when = new Date(r.at * 1000).toLocaleString("tr", { day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  from.textContent = r.account ? `${r.account} hesabından, ${when}` : when;
+  who.append(name, from);
+
+  const use = button("Bu ayara geç", "primary", (b) => gameCall(b, "apply_game_settings", { id: r.id }, appliedText));
+  use.disabled = !ready || r.in_use;
+  const armed = removing === r.id;
+  acts.append(
+    use,
+    button("Adını değiştir", "", () => {
+      renaming = r.id;
+      removing = null;
+      fillGame(true).then(() => { const input = $("game-records").querySelector("input"); if (input) { input.focus(); input.select(); } });
+    }),
+    button(armed ? "Emin misin? Tekrar tıkla" : "Sil", "danger", (b) => {
+      if (!armed) { removing = r.id; return void fillGame(true); }
+      removing = null;
+      gameCall(b, "remove_game_settings", { id: r.id }, () => `"${r.name}" silindi. Hesabın ayarı değişmedi.`);
+    }),
+  );
+  li.append(who, acts);
+  return li;
+}
+
+// Asking means several questions to the League client, so while the page
+// merely stays open it is done every few seconds; `now` asks at once.
+async function fillGame(now = false) {
+  if (gameBusy || (!now && (renaming || Date.now() - gameAsked < 5000))) return;
+  gameAsked = Date.now();
+  let seen;
+  try {
+    seen = await invoke("game_settings");
+  } catch (err) {
+    return gameSay(errorText(err), true);
+  }
+  if (gameBusy) return; // something was pressed meanwhile; it asks again
+  const ready = seen.league === "ready";
+  $("game-pill").className = ready ? "pill good" : "pill";
+  $("game-pill").textContent = ready ? "League hazır" : seen.league === "busy" ? "Meşgul" : "League kapalı";
+  $("game-state").textContent = ready
+    ? `${seen.account ? `"${seen.account}" hesabının` : "Açık hesabın"} ayarları okunuyor. Kaydetmek hesapta bir şey değiştirmez.`
+    : seen.league === "busy"
+      ? "Sırada ya da maçtayken ayarlara dokunulmaz. Maç bitince burası açılır."
+      : "Kaydetmek ya da bir kayda geçmek için hesabına geç ve League istemcisinin açılmasını bekle.";
+  $("game-save").disabled = !ready;
+  $("game-empty").hidden = seen.records.length > 0;
+  draw($("game-records"), seen.records.map((r) => recordRow(r, ready)));
+}
+
+$("nav-game").addEventListener("click", () => {
+  gameSay("");
+  renaming = removing = null;
+  show("game");
+  fillGame(true);
+});
+$("game-save-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const name = $("game-name").value.trim();
+  if (!name) { gameSay("Kayda bir ad ver.", true); return $("game-name").focus(); }
+  if (await gameCall($("game-save"), "save_game_settings", { name }, () => `"${name}" kaydedildi.`)) $("game-name").value = "";
+});
+
 // ---- moving accounts in and out -----------------------------------------------
 
 function dataSay(text, isError = false) {
@@ -1594,7 +1794,7 @@ function netWord(net) {
 // check as it has always been; only the İnternet page turns that off too.
 async function answerNet(yes) {
   try {
-    await invoke("set_net", { settings: { decided: true, online: true, lol_ranks: yes, icons: yes, refresh_minutes: 30 } });
+    await invoke("set_net", { settings: { decided: true, online: true, lol_ranks: yes, icons: yes, refresh_minutes: (view.net || {}).refresh_minutes || 720 } });
   } catch (err) {
     say(errorText(err), true);
   }
@@ -1615,7 +1815,7 @@ function fillNet() {
   $("net-ranks").checked = !!(net.decided && net.lol_ranks);
   $("net-icons").checked = !!(net.decided && net.icons);
   $("net-ranks").disabled = $("net-icons").disabled = $("net-every").disabled = !$("net-online").checked;
-  const every = String(net.refresh_minutes || 30);
+  const every = String(net.refresh_minutes || 720);
   if (![...$("net-every").options].some((o) => o.value === every)) $("net-every").add(new Option(`${every} dakikada bir`, every));
   $("net-every").value = every;
   const pill = $("net-pill");
@@ -1661,7 +1861,7 @@ async function saveNet() {
     online: $("net-online").checked,
     lol_ranks: $("net-ranks").checked,
     icons: $("net-icons").checked,
-    refresh_minutes: Number($("net-every").value) || 30,
+    refresh_minutes: Number($("net-every").value) || 720,
   };
   try {
     await invoke("set_net", { settings });
